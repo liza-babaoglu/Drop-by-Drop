@@ -1,15 +1,11 @@
-# Drop by Drop (DbyD)
+# 💧 Drop by Drop (DbyD)
 
 Code for **Multi-Bitwidth Quantization for LLMs Using Additive Codebooks** (ICLR 2027) by Liza Babaoglu, Shuangyi Chen
-and Ashish Khisti. [[Paper](https://arxiv.org/abs/2606.12876)]
+and Ashish Khisti. [[Paper](https://arxiv.org/abs/2606.12876)] 
 
 DbyD trains **one** additively quantized LLM checkpoint that can be used at several bit-widths. Each weight matrix is
 stored as M additive 8-bit codebooks over groups of 8 weights, so one codebook costs 1 bit per weight (plus the small
-codebooks and scales). The codebooks are trained with a prefix-weighted loss
-
-&nbsp;&nbsp;&nbsp;&nbsp;L = Σₖ αₖ · ‖(W − Ŵ₁..ₖ) X‖² , &nbsp; Ŵ₁..ₖ = sum of the first k codebooks,
-
-so dropping the last codebooks leaves a good lower-bit model. Nothing is retrained to change the bit-width. An optional
+codebooks and scales). The codebooks are trained with a prefix-weighted loss, so dropping the last codebooks leaves a good lower-bit model. Nothing is retrained to change the bit-width. An optional
 block-Hadamard rotation of the inputs is applied before quantization.
 
 **Ready-made models are on the Hugging Face Hub: [huggingface.co/Drop-by-Drop](https://huggingface.co/Drop-by-Drop).** Load
