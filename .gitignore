@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# outputs of the README commands
+checkpoints/
+ckpt/
+tokens/
+dense/
+wandb/
+*.pt
+*.pth
+*.safetensors
+*.jsonl

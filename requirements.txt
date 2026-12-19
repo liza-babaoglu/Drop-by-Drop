@@ -1,0 +1,25 @@
+# Environment used for every paper run on Qwen2.5 (0.5B-32B), Mistral-7B-v0.3, Llama-3.1-8B and Gemma-2B
+# (Python 3.12, CUDA 12.6, NVIDIA L40S). For Qwen3 use requirements-qwen3.txt instead.
+torch==2.9.0
+transformers==4.44.2
+tokenizers==0.19.1
+accelerate==0.29.3
+datasets==2.19.0
+huggingface_hub==0.36.2
+safetensors==0.7.0
+sentencepiece==0.2.0
+protobuf==4.25.8
+numpy==1.26.4
+pyarrow==24.0.0
+scipy==1.17.0
+scikit-learn==1.7.1
+tqdm==4.67.3
+ninja==1.11.1
+packaging
+# zero-shot / generation evaluation
+lm_eval==0.4.0
+peft==0.10.0
+evaluate==0.4.6
+rouge_score==0.1.2
+sacrebleu==2.5.1
+nltk==3.9.2

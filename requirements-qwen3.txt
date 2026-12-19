@@ -1,0 +1,18 @@
+# Environment for Qwen3 (needs transformers >= 4.51 for model_type "qwen3"; must stay < 4.54, where decoder layers
+# stop returning tuples). Same as requirements.txt otherwise.
+torch==2.9.0
+transformers==4.51.3
+tokenizers==0.21.1
+accelerate==0.29.3
+datasets==2.19.0
+huggingface_hub==0.36.2
+safetensors==0.7.0
+sentencepiece==0.2.0
+protobuf==4.25.8
+numpy==1.26.4
+pyarrow==24.0.0
+scipy==1.17.0
+scikit-learn==1.7.1
+tqdm==4.67.3
+ninja==1.11.1
+packaging

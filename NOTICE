@@ -1,0 +1,7 @@
+Drop by Drop (DbyD)
+
+This product includes software derived from AQLM (https://github.com/Vahe1994/AQLM), licensed under the Apache License,
+Version 2.0 (see LICENSE). main.py, aq_engine.py and the files in src/ come from AQLM and have been modified: prefix-
+weighted loss, block-Hadamard rotation, evaluation with a prefix of the codebooks, and Qwen3 support. The code in hf/,
+finetune/, greedy/, evaluation/ and kernels/ was added by this project; evaluation/zeroshot.py is adapted from
+lm-evaluation-harness (https://github.com/EleutherAI/lm-evaluation-harness, MIT License).
