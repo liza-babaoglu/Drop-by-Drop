@@ -10,7 +10,8 @@ block-Hadamard rotation of the inputs is applied before quantization.
 
 **Ready-made models are on the Hugging Face Hub: [huggingface.co/Drop-by-Drop](https://huggingface.co/Drop-by-Drop).** Load
 them and switch their bit-width with `load_dbyd`; see [Quick start](#2-quick-start) and
-[Load a model in Python](#load-a-model-in-python).
+[Load a model in Python](#load-a-model-in-python). You can also run evaluations and analysis on the quantized models
+directly (perplexity, zero-shot, GSM8K, BBH, IFEval), no conversion to raw checkpoints needed. Enjoy!
 
 **Contents:** [Install](#1-install) · [Quick start](#2-quick-start) · [Quantize](#3-quantize) ·
 [Perplexity](#4-evaluate-perplexity) · [Hugging Face format](#5-hugging-face-format) ·
