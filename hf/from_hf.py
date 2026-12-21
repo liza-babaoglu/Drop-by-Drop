@@ -5,7 +5,10 @@ Each layer is rebuilt by constructing the decoder layer class recorded in config
 recomputed exactly as at load time), then replacing every quantized linear with a QuantizedLinear whose
 QuantizedWeight is created WITHOUT running its __init__ (which would re-run k-means), from the stored tensors.
 
-Usage (from the repository root): python -m hf.from_hf <hf_dir> <raw_out_dir>
+Usage (from the repository root): python -m hf.from_hf <hf_dir or repo id> <raw_out_dir>
+
+args.pt (the quantization settings) is written only if the HF dir has dbyd_args.json. The released models do not;
+args.pt is read only by greedy/stack.py (--base) and hf/compare_raw.py, not by loading or evaluation.
 """
 import argparse
 import importlib
@@ -120,9 +123,11 @@ def iter_layers(hf_dir):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("hf_dir")
+    ap.add_argument("hf_dir", help="local HF-format dir or Hugging Face Hub repo id")
     ap.add_argument("out_dir")
     a = ap.parse_args()
+    from hf.dbyd_hf import _resolve
+    a.hf_dir = _resolve(a.hf_dir)
     os.makedirs(a.out_dir, exist_ok=True)
     for i, obj in iter_layers(a.hf_dir):
         if i == "not_quantized":
@@ -130,12 +135,16 @@ def main():
         else:
             torch.save(obj, os.path.join(a.out_dir, f"{i}.pth"))
             print(f"layer {i}: rebuilt", flush=True)
-    ad = json.load(open(os.path.join(a.hf_dir, "dbyd_args.json")))
-    args = unjson(ad["value"])
-    if ad["__type__"] == "Namespace":
-        import argparse as _ap
-        args = _ap.Namespace(**args)
-    torch.save(args, os.path.join(a.out_dir, "args.pt"))
+    af = os.path.join(a.hf_dir, "dbyd_args.json")
+    if os.path.exists(af):
+        ad = json.load(open(af))
+        args = unjson(ad["value"])
+        if ad["__type__"] == "Namespace":
+            import argparse as _ap
+            args = _ap.Namespace(**args)
+        torch.save(args, os.path.join(a.out_dir, "args.pt"))
+    else:
+        print("no dbyd_args.json: args.pt not written (not needed to load, evaluate or fine-tune)", flush=True)
     ex = os.path.join(a.hf_dir, "raw_extras")
     if os.path.isdir(ex):
         for f in os.listdir(ex):

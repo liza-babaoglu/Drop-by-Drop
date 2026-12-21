@@ -3,7 +3,7 @@
 Raw input (as written by main.py --save / finetune/matryoshka_ft.py):
   {i}.pth                    pickled decoder layer with QuantizedLinear modules (codes int32, signs int64)
   not_quantized_weights.pt   embeddings / final norm / lm_head (whatever is outside the layers)
-  args.pt                    quantization args (dict)
+  args.pt                    quantization args (dict); optional (absent after hf/from_hf.py on a released model)
   other files (e.g. matryoshka_ft.json) are copied verbatim into raw_extras/
 
 Output:
@@ -166,9 +166,10 @@ def main():
                   open(os.path.join(a.out_dir, "model.safetensors.index.json"), "w"), indent=1)
     json.dump(config, open(os.path.join(a.out_dir, "config.json"), "w"), indent=1, default=str)
 
-    args = torch.load(os.path.join(a.raw_dir, "args.pt"), map_location="cpu", weights_only=False)
-    json.dump({"__type__": type(args).__name__, "value": jsonable(args if isinstance(args, dict) else vars(args))},
-              open(os.path.join(a.out_dir, "dbyd_args.json"), "w"), indent=1)
+    if os.path.exists(os.path.join(a.raw_dir, "args.pt")):
+        args = torch.load(os.path.join(a.raw_dir, "args.pt"), map_location="cpu", weights_only=False)
+        json.dump({"__type__": type(args).__name__, "value": jsonable(args if isinstance(args, dict) else vars(args))},
+                  open(os.path.join(a.out_dir, "dbyd_args.json"), "w"), indent=1)
     extras = [f for f in os.listdir(a.raw_dir)
               if not (f.endswith(".pth") and f[:-4].isdigit()) and f not in ("not_quantized_weights.pt", "args.pt")]
     if extras:

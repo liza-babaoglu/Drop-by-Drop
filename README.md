@@ -185,12 +185,18 @@ only the codebooks it needs. Conversion is lossless in both directions.
 
 ```bash
 python -m hf.to_hf   <raw_dir> <hf_dir> --model_path <local base model dir>   # raw -> HF (also copies the tokenizer)
-python -m hf.from_hf <hf_dir> <raw_dir>                                       # HF -> raw
+python -m hf.from_hf <hf_dir or repo id> <raw_dir>                            # HF -> raw
 python -m hf.eval_hf <hf_dir or repo id> --model_path <model> --bits 3 4 5    # perplexity, one load
 ```
 
-`hf.from_hf` needs the `dbyd_args.json` file that `hf.to_hf` writes. The released models do not include it, so use them in the
-Hugging Face format.
+The released models convert to raw too, for example to use them with the per-layer bit search or M-FT:
+
+```bash
+python -m hf.from_hf Drop-by-Drop/Qwen2.5-3B-DbyD-35W-3to5 checkpoints/qwen2.5-3b-35w
+```
+
+They do not include the quantization settings (`args.pt`), which only `greedy` and `hf.compare_raw` read; loading,
+evaluation and fine-tuning do not need them.
 
 ### Load a model in Python
 

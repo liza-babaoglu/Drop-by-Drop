@@ -44,10 +44,12 @@ na = torch.load(f"{A}/not_quantized_weights.pt", map_location="cpu")
 nb = torch.load(f"{B}/not_quantized_weights.pt", map_location="cpu")
 if list(na) != list(nb) or any(na[k].dtype != nb[k].dtype or not torch.equal(na[k], nb[k]) for k in na):
     bad.append("not_quantized_weights.pt differs")
-aa = torch.load(f"{A}/args.pt", map_location="cpu", weights_only=False)
-ab = torch.load(f"{B}/args.pt", map_location="cpu", weights_only=False)
-if repr(aa) != repr(ab):
-    bad.append(f"args.pt differs:\n{aa}\n{ab}")
+if os.path.exists(f"{A}/args.pt") or os.path.exists(f"{B}/args.pt"):  # both or neither (else the file lists differ)
+    if os.path.exists(f"{A}/args.pt") and os.path.exists(f"{B}/args.pt"):
+        aa = torch.load(f"{A}/args.pt", map_location="cpu", weights_only=False)
+        ab = torch.load(f"{B}/args.pt", map_location="cpu", weights_only=False)
+        if repr(aa) != repr(ab):
+            bad.append(f"args.pt differs:\n{aa}\n{ab}")
 extra_a = sorted(f for f in os.listdir(A) if not (f.endswith('.pth') and f[:-4].isdigit()))
 extra_b = sorted(f for f in os.listdir(B) if not (f.endswith('.pth') and f[:-4].isdigit()))
 if extra_a != extra_b:
