@@ -9,13 +9,14 @@ import sys
 import torch
 
 import src.aq  # noqa: F401  (unpickling)
+from greedy.modules import load_block  # also reads greedy blocks from earlier versions
 
 A, B = sys.argv[1], sys.argv[2]
 bad = []
 n = len([f for f in os.listdir(A) if f.endswith(".pth") and f[:-4].isdigit()])
 for i in range(n):
-    x = torch.load(f"{A}/{i}.pth", map_location="cpu", weights_only=False)
-    y = torch.load(f"{B}/{i}.pth", map_location="cpu", weights_only=False)
+    x = load_block(f"{A}/{i}.pth")
+    y = load_block(f"{B}/{i}.pth")
     mx, my = dict(x.named_modules()), dict(y.named_modules())
     if list(mx) != list(my) or any(type(mx[k]) is not type(my[k]) for k in mx):
         bad.append(f"layer {i}: module tree differs")

@@ -12,10 +12,12 @@ input-side block-Hadamard rotation, fast Walsh-Hadamard transform, so results ma
     model = load_dbyd(d, bits=2, max_bits=2)                         # read only codes.0-1 from disk
 
 One codebook = 1 bit per weight (groups of 8 weights, 8-bit codes), so "bits" = number of active codebooks.
+Greedy-stacking checkpoints (format version 2) load the same way; their bit-width can go from the base's number of
+codebooks up to the total (e.g. 2-4 for a 2x8 base), as with greedy.eval.
 """
 import json
 import os
-from typing import Dict, Optional, Union
+from typing import Dict, Optional, Sequence, Union
 
 import torch
 import torch.nn as nn
@@ -43,42 +45,68 @@ def fast_walsh_hadamard_transform(X: torch.Tensor) -> torch.Tensor:
     return X / (d ** 0.5)
 
 
+def _dequantize(codes: torch.Tensor, cb: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
+    """Sum of the codewords selected by `codes` from all codebooks in `cb`, times `scales` (as src.utils._dequantize_weight)."""
+    k = cb.shape[0]
+    codes = codes.to(torch.int32)
+    num_out_groups, num_in_groups, _ = codes.shape
+    _, codebook_size, out_group_size, in_group_size = cb.shape
+    offsets = torch.arange(0, k * codebook_size, codebook_size, device=codes.device)
+    flat = F.embedding_bag(codes.flatten(0, -2) + offsets, cb.flatten(0, 1).flatten(-2, -1), mode="sum")
+    w = flat.view(num_out_groups, num_in_groups, out_group_size, in_group_size).mul(scales)
+    return w.swapaxes(-3, -2).reshape(num_out_groups * out_group_size, num_in_groups * in_group_size)
+
+
 class DbyDLinear(nn.Module):
-    """Linear layer stored as additive codes. Uses the first `active_codebooks` codebooks (prefix = lower bit-width)."""
+    """Linear layer stored as additive codes. Uses the first `active_codebooks` codebooks (prefix = lower bit-width).
+    Greedy layers (base_levels set): the first base_levels codebooks share `scales`; each further codebook j has its own
+    residual codebook and scales (residual_codebooks[j], residual_scales[j]), as greedy.modules.GreedyLinear."""
 
     def __init__(self, codes: torch.Tensor, codebooks: torch.Tensor, scales: torch.Tensor,
                  bias: Optional[torch.Tensor], rotation_signs: Optional[torch.Tensor], rotation_block_size: int,
-                 in_features: int, out_features: int, active_codebooks: int):
+                 in_features: int, out_features: int, active_codebooks: int, base_levels: Optional[int] = None,
+                 residual_codebooks: Sequence[torch.Tensor] = (), residual_scales: Sequence[torch.Tensor] = ()):
         super().__init__()
         self.in_features, self.out_features = in_features, out_features
         self.register_buffer("codes", codes)                # uint8 [out_groups, in_groups, levels_loaded]
-        self.register_buffer("codebooks", codebooks)        # [levels_loaded, 2^nbits, out_group, in_group]
+        self.register_buffer("codebooks", codebooks)        # [levels (base_levels if greedy), 2^nbits, out_group, in_group]
         self.register_buffer("scales", scales)
         self.register_buffer("rotation_signs", rotation_signs)  # int8 +-1 or None
         self.bias = None if bias is None else nn.Parameter(bias, requires_grad=False)
         self.rotation_block_size = rotation_block_size
         self.levels_loaded = codes.shape[-1]
+        self.base_levels = base_levels
+        assert len(residual_codebooks) == len(residual_scales)
+        for j, (c, s) in enumerate(zip(residual_codebooks, residual_scales)):
+            self.register_buffer(f"residual_codebooks_{j}", c)
+            self.register_buffer(f"residual_scales_{j}", s)
+        self.num_residuals = len(residual_codebooks)
+        if base_levels is not None:
+            assert self.levels_loaded == base_levels + self.num_residuals
         self.set_bits(active_codebooks)
 
     def set_bits(self, k: int):
-        if not 1 <= k <= self.levels_loaded:
-            raise ValueError(f"bits={k} but only {self.levels_loaded} codebook levels were loaded")
+        lo = 1 if self.base_levels is None else self.base_levels
+        if not lo <= k <= self.levels_loaded:
+            raise ValueError(f"bits={k}, but this layer supports {lo} to {self.levels_loaded} (codebook levels loaded)")
         self.active_codebooks = k
 
     def extra_repr(self):
+        g = "" if self.base_levels is None else f", greedy base={self.base_levels}"
         return (f"in={self.in_features}, out={self.out_features}, bits={self.active_codebooks}/{self.levels_loaded}, "
-                f"hadamard={self.rotation_signs is not None}")
+                f"hadamard={self.rotation_signs is not None}{g}")
 
     def dequantize(self) -> torch.Tensor:
         k = self.active_codebooks
-        codes = self.codes[..., :k].to(torch.int32)
-        cb = self.codebooks[:k]
-        num_out_groups, num_in_groups, _ = codes.shape
-        _, codebook_size, out_group_size, in_group_size = cb.shape
-        offsets = torch.arange(0, k * codebook_size, codebook_size, device=codes.device)
-        flat = F.embedding_bag(codes.flatten(0, -2) + offsets, cb.flatten(0, 1).flatten(-2, -1), mode="sum")
-        w = flat.view(num_out_groups, num_in_groups, out_group_size, in_group_size).mul(self.scales)
-        return w.swapaxes(-3, -2).reshape(num_out_groups * out_group_size, num_in_groups * in_group_size)
+        if self.base_levels is None:
+            return _dequantize(self.codes[..., :k], self.codebooks[:k], self.scales)
+        b = self.base_levels
+        w = _dequantize(self.codes[..., :b], self.codebooks, self.scales)
+        for j in range(k - b):
+            r = _dequantize(self.codes[..., b + j:b + j + 1], getattr(self, f"residual_codebooks_{j}"),
+                            getattr(self, f"residual_scales_{j}"))
+            w = w + r.to(w.dtype)
+        return w
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         if self.rotation_signs is not None:
@@ -137,6 +165,27 @@ def _open_tensors(hf_dir: str):
     return wm, (lambda k: handles[wm[k]].get_tensor(k))
 
 
+def _make_linear(get, name: str, meta: dict, levels: int, active: int, bias=None, rotation=True) -> DbyDLinear:
+    """DbyDLinear for module `name` with its first `levels` codebook levels read from disk."""
+    rot = meta["rotation"] if rotation else None
+    g = meta.get("greedy")
+    codes = torch.stack([get(f"{name}.codes.{c}") for c in range(levels)], dim=-1)
+    if g is None:
+        codebooks, base, res_cb, res_s = get(f"{name}.codebooks")[:levels].clone(), None, [], []
+    else:
+        base = g["base_num_codebooks"]
+        if levels < base:
+            raise ValueError(f"greedy checkpoint: at least the base's {base} codebooks are needed, got {levels}")
+        codebooks = get(f"{name}.codebooks")
+        res_cb = [get(f"{name}.residuals.{j}.codebooks") for j in range(levels - base)]
+        res_s = [get(f"{name}.residuals.{j}.scales") for j in range(levels - base)]
+    return DbyDLinear(codes=codes, codebooks=codebooks, scales=get(f"{name}.scales"), bias=bias,
+                      rotation_signs=get(f"{name}.rotation_signs") if rot is not None else None,
+                      rotation_block_size=rot["block_size"] if rot is not None else 0,
+                      in_features=meta["in_features"], out_features=meta["out_features"], active_codebooks=active,
+                      base_levels=base, residual_codebooks=res_cb, residual_scales=res_s)
+
+
 @torch.no_grad()
 def fill_dense_from_hf(model: nn.Module, hf_dir: str, bits: Optional[int] = None, bias: str = "ckpt") -> nn.Module:
     """Write the k-bit DbyD weights from an HF dir into an ordinary (e.g. FP16) HF model, as a DENSE model:
@@ -150,10 +199,7 @@ def fill_dense_from_hf(model: nn.Module, hf_dir: str, bits: Optional[int] = None
     k = bits or q["num_codebooks"]
     wm, get = _open_tensors(hf_dir)
     for name, meta in q["modules"].items():
-        codes = torch.stack([get(f"{name}.codes.{c}") for c in range(k)], dim=-1)
-        lin = DbyDLinear(codes=codes, codebooks=get(f"{name}.codebooks")[:k].clone(), scales=get(f"{name}.scales"),
-                         bias=None, rotation_signs=None, rotation_block_size=0,
-                         in_features=meta["in_features"], out_features=meta["out_features"], active_codebooks=k)
+        lin = _make_linear(get, name, meta, levels=k, active=k, rotation=False)
         w = lin.dequantize().float()
         rot = meta["rotation"]
         if rot is not None:
@@ -184,10 +230,11 @@ def load_dbyd(hf_dir: str, bits: Union[int, Dict[str, int], None] = None, max_bi
     q = cfgd.pop("quantization_config")
     attn_impl = cfgd.pop("_attn_implementation_raw", None)
     full = q["num_codebooks"]
+    lo = q["greedy"]["base_num_codebooks"] if "greedy" in q else 1
     bits = full if bits is None else bits
     need = bits if isinstance(bits, int) else max([bits.get("default", full)] + [v for v in bits.values()])
     max_bits = need if max_bits is None else max_bits
-    assert 1 <= need <= max_bits <= full, (need, max_bits, full)
+    assert lo <= need <= max_bits <= full, f"bits must be between {lo} and {full} (need {need}, max_bits {max_bits})"
     dtype = dtype or DT[q["layer"]["dtype"]]
 
     config = transformers.AutoConfig.for_model(cfgd.pop("model_type"), **{k: v for k, v in cfgd.items()
@@ -213,15 +260,8 @@ def load_dbyd(hf_dir: str, bits: Union[int, Dict[str, int], None] = None, max_bi
 
     qmods = q["modules"]
     for name, meta in qmods.items():
-        rot = meta["rotation"]
-        codes = torch.stack([get(f"{name}.codes.{c}") for c in range(max_bits)], dim=-1)
-        lin = DbyDLinear(codes=codes, codebooks=get(f"{name}.codebooks")[:max_bits].clone(),
-                         scales=get(f"{name}.scales"),
-                         bias=get(f"{name}.bias") if f"{name}.bias" in wm else None,
-                         rotation_signs=get(f"{name}.rotation_signs") if rot is not None else None,
-                         rotation_block_size=rot["block_size"] if rot is not None else 0,
-                         in_features=meta["in_features"], out_features=meta["out_features"],
-                         active_codebooks=_bits_for(name, bits, full))
+        lin = _make_linear(get, name, meta, levels=max_bits, active=_bits_for(name, bits, full),
+                           bias=get(f"{name}.bias") if f"{name}.bias" in wm else None)
         parent, _, child = name.rpartition(".")
         setattr(model.get_submodule(parent), child, lin)
 

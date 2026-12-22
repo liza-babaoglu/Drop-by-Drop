@@ -5,6 +5,9 @@ call: fine for perplexity, far too slow for token-by-token generation or lm-eval
 and symmetric, the same layer is y = (blockFWHT_rows(W_q) * signs) x + b, so each layer can be replaced by a dense
 weight built from its first `bits` codebooks with the rotation folded in.
 
+Greedy-stacking layers (greedy.modules.GreedyLinear) are expanded the same way, from the base plus the residual codebooks
+that `bits` needs.
+
 Two entry points, for a raw checkpoint (main.py --save) or a compact HF dir / Hub repo id (hf/to_hf.py):
   load_dense(base_model, ckpt, bits, dtype)   rebuild the quantized model, then replace every QuantizedLinear by an
                                               nn.Linear (used for GSM8K / BBH / IFEval generation)
@@ -18,6 +21,7 @@ import torch
 import torch.nn as nn
 
 from aq_engine import fast_walsh_hadamard_transform
+from greedy.modules import GreedyLinear, load_block
 from src.aq import QuantizedLinear, QuantizedWeight
 from src.modelutils import get_model
 
@@ -30,16 +34,36 @@ def is_hf_dir(path: str) -> bool:
 
 
 @torch.no_grad()
-def dense_weight(q: QuantizedLinear, bits, device="cuda") -> torch.Tensor:
-    """Weight of the first `bits` codebooks (all if None) in the original (unrotated) space, float32."""
-    qw = q.quantized_weight.to(device)
-    w = qw(num_codebooks=bits).float()  # [out, in], rotated space
+def dense_weight(q, bits, device="cuda") -> torch.Tensor:
+    """Weight of the first `bits` codebooks (all if None) in the original (unrotated) space, float32.
+    q: QuantizedLinear, or GreedyLinear (its base plus bits - base residuals, computed as GreedyLinear does)."""
+    if isinstance(q, GreedyLinear):
+        k = len(q.residuals) if bits is None else bits - q.base_num_codebooks
+        assert 0 <= k <= len(q.residuals), f"greedy layer: bits must be between {q.base_num_codebooks} and " \
+                                           f"{q.base_num_codebooks + len(q.residuals)}, got {bits}"
+        q.to(device)
+        w = q.base.quantized_weight()
+        for r in q.residuals[:k]:
+            w = w + r().to(w.dtype)
+        w = w.float()  # [out, in], rotated space if the base is rotated
+        q.to("cpu")
+        q = q.base
+    else:
+        qw = q.quantized_weight.to(device)
+        w = qw(num_codebooks=bits).float()  # [out, in], rotated space
+        q.quantized_weight.to("cpu")
     if hasattr(q, "rotation_signs"):
         d_in, blk = q.rotation_d_in, q.rotation_block_size
         w = fast_walsh_hadamard_transform(w.view(w.shape[0], d_in // blk, blk)).view(w.shape[0], d_in)
         w = w * q.rotation_signs.to(device).float().unsqueeze(0)
-    q.quantized_weight.to("cpu")
     return w
+
+
+def _quantized_linears(layer):
+    """(name, module) of every QuantizedLinear or GreedyLinear in a decoder layer (not the bases inside GreedyLinear)."""
+    greedy = [n for n, m in layer.named_modules() if isinstance(m, GreedyLinear)]
+    return [(n, m) for n, m in layer.named_modules() if isinstance(m, GreedyLinear)
+            or (isinstance(m, QuantizedLinear) and not any(n.startswith(g + ".") for g in greedy))]
 
 
 # ---------------- generation: replace QuantizedLinear modules by nn.Linear ----------------
@@ -80,14 +104,17 @@ def _densify(model, bits, dtype, device):
     n = 0
     ref_dtype = next(p.dtype for p in model.parameters() if p.is_floating_point())
     for parent in list(model.modules()):
+        if isinstance(parent, GreedyLinear):
+            continue  # its base is part of the GreedyLinear, replaced as a whole
         for name, child in list(parent.named_children()):
-            if isinstance(child, QuantizedLinear):
+            if isinstance(child, (QuantizedLinear, GreedyLinear)):
                 w = dense_weight(child, bits, device)
-                lin = nn.Linear(child.in_features, child.out_features, bias=child.bias is not None,
+                b = child.base.bias if isinstance(child, GreedyLinear) else child.bias
+                lin = nn.Linear(child.in_features, child.out_features, bias=b is not None,
                                 device=device, dtype=w.dtype)
                 lin.weight.data = w.to(ref_dtype)
-                if child.bias is not None:
-                    lin.bias.data = child.bias.data.to(device=device, dtype=ref_dtype)
+                if b is not None:
+                    lin.bias.data = b.data.to(device=device, dtype=ref_dtype)
                 setattr(parent, name, lin.to(ref_dtype))
                 n += 1
     if dtype == "float16":
@@ -120,23 +147,23 @@ def fill_dense(model, ckpt: str, bits=None, bias: str = "ckpt"):
         return fill_dense_from_hf(model, ckpt, bits, bias=bias)
     layers = model.model.layers
     for i in range(len(layers)):
-        quant_layer = torch.load(os.path.join(ckpt, f"{i}.pth"), map_location="cpu", weights_only=False)
+        quant_layer = load_block(os.path.join(ckpt, f"{i}.pth"))
         quant_names = []
-        for name, m in quant_layer.named_modules():
-            if not isinstance(m, QuantizedLinear):
-                continue
-            if not hasattr(m.quantized_weight, "codes_storage"):
-                m.quantized_weight.codes_storage = None  # backwards compatibility
+        for name, m in _quantized_linears(quant_layer):
+            ql = m.base if isinstance(m, GreedyLinear) else m
+            if not hasattr(ql.quantized_weight, "codes_storage"):
+                ql.quantized_weight.codes_storage = None  # backwards compatibility
             quant_names.append(name)
             target = layers[i].get_submodule(name)
             w_hat = dense_weight(m, bits, device="cpu")  # on the CPU, as for the paper's zero-shot numbers
             if i == 0:  # before overwriting, target still holds the original weight
-                print(f"[dense] layer0 {name}: rotated={hasattr(m, 'rotation_signs')} "
-                      f"codebooks={bits or m.quantized_weight.num_codebooks}/{m.quantized_weight.num_codebooks} "
+                total = ql.quantized_weight.num_codebooks + (len(m.residuals) if ql is not m else 0)
+                print(f"[dense] layer0 {name}: rotated={hasattr(ql, 'rotation_signs')} "
+                      f"codebooks={bits or total}/{total} "
                       f"SQNR={_sqnr_db(target.weight, w_hat):.2f} dB", flush=True)
             target.weight.data.copy_(w_hat.to(dtype=target.weight.dtype, device=target.weight.device))
-            if bias == "ckpt" and m.bias is not None:
-                target.bias.data.copy_(m.bias.data.to(dtype=target.bias.dtype, device=target.bias.device))
+            if bias == "ckpt" and ql.bias is not None:
+                target.bias.data.copy_(ql.bias.data.to(dtype=target.bias.dtype, device=target.bias.device))
         layer_params = dict(layers[i].named_parameters())
         for name, p in quant_layer.named_parameters():  # parameters outside the quantized linears (norms)
             if any(name.startswith(q + ".") for q in quant_names) or name not in layer_params:

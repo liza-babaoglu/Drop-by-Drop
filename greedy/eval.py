@@ -12,7 +12,7 @@ import os
 
 import torch
 
-from greedy.modules import GreedyLinear, set_num_codebooks_greedy
+from greedy.modules import GreedyLinear, load_block, set_num_codebooks_greedy
 from main import perplexity_eval
 from src.datautils import get_loaders
 from src.modelutils import get_layers, get_model
@@ -41,7 +41,7 @@ def main():
     model = get_model(cli.model_path, None, "auto").train(False)
     layers = get_layers(model)
     for i in range(len(layers)):
-        layers[i] = torch.load(os.path.join(cli.ckpt, f"{i}.pth"), map_location="cpu", weights_only=False)
+        layers[i] = load_block(os.path.join(cli.ckpt, f"{i}.pth"))
     greedy = [m for m in model.modules() if isinstance(m, GreedyLinear)]
     assert greedy, f"no GreedyLinear layers in {cli.ckpt}"
     print(

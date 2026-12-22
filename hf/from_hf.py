@@ -4,6 +4,7 @@ finetune/matryoshka_ft.py --ckpt and the evaluation scripts.
 Each layer is rebuilt by constructing the decoder layer class recorded in config.json (so the rotary caches are
 recomputed exactly as at load time), then replacing every quantized linear with a QuantizedLinear whose
 QuantizedWeight is created WITHOUT running its __init__ (which would re-run k-means), from the stored tensors.
+Greedy-stacking layers (format version 2) are rebuilt as greedy.modules.GreedyLinear (base + residual codebooks).
 
 Usage (from the repository root): python -m hf.from_hf <hf_dir or repo id> <raw_out_dir>
 
@@ -22,6 +23,7 @@ from safetensors.torch import load_file
 
 import transformers
 
+from greedy.modules import GreedyLinear
 from src.aq import QuantizedLinear, QuantizedWeight
 
 DT = {"float32": torch.float32, "float16": torch.float16, "bfloat16": torch.bfloat16}
@@ -106,6 +108,15 @@ def iter_layers(hf_dir):
                 ql.rotation_d_in = meta["rotation"]["d_in"]
                 ql.rotation_block_size = meta["rotation"]["block_size"]
                 ql.register_buffer("rotation_signs", T[f"{p}.{name}.rotation_signs"].to(ID[meta["rotation"]["signs_dtype"]]))
+            g = meta.get("greedy")
+            if g is not None:
+                gl = GreedyLinear(ql)
+                for j, rmeta in enumerate(g["residuals"]):
+                    gl.residuals.append(make_qweight(rmeta, T[f"{p}.{name}.codes.{C + j}"].unsqueeze(-1),
+                                                     T[f"{p}.{name}.residuals.{j}.codebooks"],
+                                                     T[f"{p}.{name}.residuals.{j}.scales"]))
+                gl.num_active = g["num_active"]
+                ql = gl
             parent, _, child = name.rpartition(".")
             setattr(blk.get_submodule(parent) if parent else blk, child, ql)
         for name, prm in list(blk.named_parameters()):

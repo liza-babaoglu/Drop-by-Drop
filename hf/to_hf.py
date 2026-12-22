@@ -17,6 +17,12 @@ Per quantized linear <p> = model.layers.{i}.<module>:
   <p>.scales          orig dtype
   <p>.rotation_signs  int8 (+-1)                        Hadamard signs 
   <p>.bias            orig dtype (if any)
+Greedy-stacking layers (greedy.modules.GreedyLinear: a frozen b-codebook base plus residual codebooks, each with its own
+per-row scales) store the base as above (codebooks/scales = the base's b levels) and, for residual j:
+  <p>.codes.{b+j}                 uint8, as above
+  <p>.residuals.{j}.codebooks     [1, 2^nbits, out_group, in_group]
+  <p>.residuals.{j}.scales
+with "greedy" in the module's metadata; such checkpoints get format_version 2 and quantization_config["greedy"].
 Everything else in a layer (norms, ...) is stored under its own name, in its own dtype. Recomputable buffers
 (rotary cos/sin caches, inv_freq) are not stored; hf/from_hf.py rebuilds them by constructing the layer.
 
@@ -30,6 +36,7 @@ import shutil
 import torch
 from safetensors.torch import save_file
 
+from greedy.modules import GreedyLinear, load_block
 from src.aq import QuantizedLinear, QuantizedWeight
 
 QW_ATTRS = ["out_features", "in_features", "out_group_size", "in_group_size", "num_codebooks", "nbits_per_codebook",
@@ -51,6 +58,25 @@ def jsonable(v):
     return v
 
 
+def check_qweight(qw, where):
+    assert isinstance(qw, QuantizedWeight), where
+    assert qw.codes is not None and qw.scales is not None and qw.codebook_value_clusters is None \
+        and qw.scales_clusters is None, f"unsupported QuantizedWeight variant in {where}"
+    assert qw.codes.min() >= 0 and qw.codes.max() < 2 ** qw.nbits_per_codebook <= 256, f"codes do not fit uint8 ({where})"
+
+
+def qweight_meta(qw, use_checkpoint=None, bias=False):
+    """Metadata of one QuantizedWeight; key order as in format version 1 (bias=False: no bias entry)."""
+    meta = {k: getattr(qw, k) for k in QW_ATTRS}
+    meta["code_dtype"] = str(qw.codes.dtype)
+    if use_checkpoint is not None:
+        meta["use_checkpoint"] = use_checkpoint
+    meta["param_requires_grad"] = {"codebooks": qw.codebooks.requires_grad, "scales": qw.scales.requires_grad}
+    if bias is not False:
+        meta["param_requires_grad"]["bias"] = None if bias is None else bias.requires_grad
+    return meta
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("raw_dir")
@@ -63,7 +89,7 @@ def main():
 
     tensors, quant_modules, layer_meta, other_params = {}, {}, None, set()
     for i in range(nl):
-        blk = torch.load(os.path.join(a.raw_dir, f"{i}.pth"), map_location="cpu", weights_only=False)
+        blk = load_block(os.path.join(a.raw_dir, f"{i}.pth"))
         if i == 0:
             layer_meta = {"class_module": type(blk).__module__, "class_name": type(blk).__name__}
             attn = getattr(blk, "self_attn", None)
@@ -75,27 +101,37 @@ def main():
             config = cfg.to_dict()
             config["_attn_implementation_raw"] = getattr(cfg, "_attn_implementation", None)
         p = f"model.layers.{i}"
-        seen = set()
+        seen, greedy_names = set(), set()
         for name, m in blk.named_modules():
-            if not isinstance(m, QuantizedLinear):
+            if isinstance(m, GreedyLinear):
+                greedy_names.add(name)
+                g, m = m, m.base
+            elif isinstance(m, QuantizedLinear) and not any(name.startswith(gn + ".") for gn in greedy_names):
+                g = None
+            else:
                 continue
             qw = m.quantized_weight
-            assert isinstance(qw, QuantizedWeight)
-            assert qw.codes is not None and qw.scales is not None and qw.codebook_value_clusters is None \
-                and qw.scales_clusters is None, f"unsupported QuantizedWeight variant in {p}.{name}"
+            check_qweight(qw, f"{p}.{name}")
             codes = qw.codes.data
-            assert codes.min() >= 0 and codes.max() < 2 ** qw.nbits_per_codebook <= 256, "codes do not fit uint8"
             for c in range(codes.shape[-1]):
                 tensors[f"{p}.{name}.codes.{c}"] = codes[..., c].to(torch.uint8).contiguous()
             tensors[f"{p}.{name}.codebooks"] = qw.codebooks.data.contiguous()
             tensors[f"{p}.{name}.scales"] = qw.scales.data.contiguous()
             if m.bias is not None:
                 tensors[f"{p}.{name}.bias"] = m.bias.data.contiguous()
-            meta = {k: getattr(qw, k) for k in QW_ATTRS}
-            meta["code_dtype"] = str(codes.dtype)
-            meta["use_checkpoint"] = bool(getattr(m, "use_checkpoint", False))
-            meta["param_requires_grad"] = {"codebooks": qw.codebooks.requires_grad, "scales": qw.scales.requires_grad,
-                                           "bias": None if m.bias is None else m.bias.requires_grad}
+            meta = qweight_meta(qw, use_checkpoint=bool(getattr(m, "use_checkpoint", False)), bias=m.bias)
+            if g is not None:
+                b = codes.shape[-1]
+                res_meta = []
+                for j, r in enumerate(g.residuals):
+                    check_qweight(r, f"{p}.{name}.residuals.{j}")
+                    assert r.codes.shape[-1] == 1, "a greedy residual must have exactly one codebook"
+                    tensors[f"{p}.{name}.codes.{b + j}"] = r.codes.data[..., 0].to(torch.uint8).contiguous()
+                    tensors[f"{p}.{name}.residuals.{j}.codebooks"] = r.codebooks.data.contiguous()
+                    tensors[f"{p}.{name}.residuals.{j}.scales"] = r.scales.data.contiguous()
+                    res_meta.append(qweight_meta(r))
+                meta["greedy"] = {"base_num_codebooks": b, "num_active": g.num_active, "residuals": res_meta,
+                                  "training": g.training}
             if hasattr(m, "rotation_signs"):
                 s = m.rotation_signs
                 assert set(s.unique().tolist()) <= {-1, 1}
@@ -116,7 +152,8 @@ def main():
             if any(name.endswith(s) for s in SKIP_BUFFERS):
                 continue
             mod = name.rsplit(".", 1)[0]
-            if any(mod == s for s in seen) and name.endswith("rotation_signs"):
+            if name.endswith("rotation_signs") and any(mod == s or (s in greedy_names and mod == s + ".base")
+                                                      for s in seen):
                 continue
             raise RuntimeError(f"unexpected buffer {p}.{name}; refusing to drop it silently")
         print(f"layer {i}: {len(seen)} quantized linears", flush=True)
@@ -127,10 +164,15 @@ def main():
 
     any_q = next(iter(quant_modules.values()))
     rot = any_q["rotation"]
+    greedy = [m["greedy"] for m in quant_modules.values() if "greedy" in m]
+    assert not greedy or len(greedy) == len(quant_modules), "mix of greedy and plain quantized layers"
+    levels = any_q["num_codebooks"] + (len(greedy[0]["residuals"]) if greedy else 0)
+    for m in quant_modules.values():
+        assert m["num_codebooks"] + (len(m["greedy"]["residuals"]) if greedy else 0) == levels, "unequal codebook counts"
     config["quantization_config"] = {
         "quant_method": "dbyd",
-        "format_version": 1,
-        "num_codebooks": any_q["num_codebooks"],
+        "format_version": 2 if greedy else 1,
+        "num_codebooks": levels,
         "nbits_per_codebook": any_q["nbits_per_codebook"],
         "in_group_size": any_q["in_group_size"],
         "out_group_size": any_q["out_group_size"],
@@ -142,6 +184,10 @@ def main():
         "other_layer_params": sorted([list(x) for x in other_params]),
         "num_layers": nl,
     }
+    if greedy:
+        config["quantization_config"]["greedy"] = {"base_num_codebooks": greedy[0]["base_num_codebooks"],
+                                                   "num_residuals": len(greedy[0]["residuals"])}
+        assert all(g["base_num_codebooks"] == greedy[0]["base_num_codebooks"] for g in greedy)
 
     # shards
     lim = int(a.shard_gb * 2 ** 30)

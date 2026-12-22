@@ -261,8 +261,10 @@ python -m greedy.stack --model_path <model> --base ckpt/base2 --prev ckpt/greedy
 python -m greedy.eval  --model_path <model> --ckpt ckpt/greedy4 --codebooks 2 3 4
 ```
 
-It works with and without Hadamard (it follows the base). Evaluate greedy checkpoints with `greedy.eval`, not
-`main.py --load`. They can be fine-tuned with M-FT, but not converted to the Hugging Face format.
+It works with and without Hadamard (it follows the base). Evaluate raw greedy checkpoints with `greedy.eval`, not
+`main.py --load`. They can be fine-tuned with M-FT, and converted to the Hugging Face format like any other checkpoint
+(section 5): `hf.eval_hf`, `load_dbyd` and the tasks in section 8 then work from the base's bit-width up to the total
+(2 to 4 above). Each added codebook keeps its own scales, so the GPU kernels (section 10) do not support them.
 
 ## 8. Zero-shot and generation tasks
 

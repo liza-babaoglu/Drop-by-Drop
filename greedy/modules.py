@@ -6,6 +6,9 @@ With a rotated base, every weight lives in the base layer's rotated space and th
 src.aq.QuantizedLinear does. With a non-rotated base everything lives in the original weight space.
 Kept in its own module so that torch.load can unpickle the saved blocks.
 """
+import pickle
+import types
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -69,6 +72,26 @@ class GreedyLinear(nn.Module):
             x.view(*x.shape[:-1], b.rotation_d_in // b.rotation_block_size, b.rotation_block_size)
         ).view(*x.shape[:-1], b.rotation_d_in)
         return F.linear(x.to(input.dtype), self.dequantized_weight().to(input.dtype), b.bias)
+
+
+# Classes of earlier greedy checkpoints (same attributes and the same computation as GreedyLinear).
+_LEGACY_CLASSES = {("greedy_modules", "GreedyLinear"), ("greedy_modules_norot", "GreedyLinearNR")}
+
+
+class _Unpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        if (module, name) in _LEGACY_CLASSES:
+            return GreedyLinear
+        return super().find_class(module, name)
+
+
+_pickle_module = types.SimpleNamespace(Unpickler=_Unpickler, load=pickle.load, __name__="pickle")
+
+
+def load_block(path: str, map_location="cpu") -> nn.Module:
+    """torch.load of a saved decoder block (raw checkpoint), also accepting greedy blocks from earlier versions of this
+    code, whose layers are loaded as GreedyLinear."""
+    return torch.load(path, map_location=map_location, weights_only=False, pickle_module=_pickle_module)
 
 
 def set_num_codebooks_greedy(module: nn.Module, num_codebooks: int) -> None:
