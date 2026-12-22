@@ -13,6 +13,7 @@ Perplexity = exp(mean over windows of the window's mean next-token cross-entropy
 Usage (from the repository root):
   python -m evaluation.mixed_precision --model_path <hf> --ckpt <dir> --heldout_tokens <name>_wikitext2_validation.pt \
       --eval_tokens wikitext2=<file> c4=<file> --out results.json [--k_low 3 --k_high 4] [--budgets 9 18 27]
+--ckpt is a raw checkpoint directory; convert a Hugging Face model or Hub repo id with hf.from_hf first.
 """
 import argparse
 import json

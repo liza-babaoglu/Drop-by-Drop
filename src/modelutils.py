@@ -287,7 +287,7 @@ def load_dequantized_model(model, load_path):
     for layer_index in range(len(layers)):
         print("layer", layer_index)
         layer = layers[layer_index]
-        quant_layer = torch.load(os.path.join(load_path, str(layer_index) + ".pth"), map_location="cpu", weights_only=False) # LIZ for eval do: , weights_only=False
+        quant_layer = torch.load(os.path.join(load_path, str(layer_index) + ".pth"), map_location="cpu", weights_only=False)
         for module in quant_layer.modules():
             if isinstance(module, QuantizedWeight):
                 if not hasattr(module, "codes_storage"):
@@ -303,8 +303,8 @@ def load_quantized_model(model, load_path):
     for layer_index in range(len(model.model.layers)):
         model.model.layers[layer_index] = torch.load(
             os.path.join(load_path, str(layer_index) + ".pth"),
-            map_location=model.model.layers[layer_index].input_layernorm.weight.device, weights_only=False 
-        ) #liz
+            map_location=model.model.layers[layer_index].input_layernorm.weight.device, weights_only=False
+        )
         for module in model.model.layers[layer_index].modules():
             if isinstance(module, QuantizedWeight):
                 if not hasattr(module, "codes_storage"):

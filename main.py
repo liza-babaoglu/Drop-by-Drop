@@ -877,12 +877,6 @@ def main():
         help="Disable the block-Hadamard rotation (on by default, as in DbyD (Had.)).",
     )
     parser.add_argument(
-        "--legacy_sign_draw",
-        action="store_true",
-        help="With --no_hadamard: still draw (and discard) the random rotation signs. Only needed to reproduce the "
-        "random number stream of our rebuttal-era no-rotation runs; results are otherwise equivalent.",
-    )
-    parser.add_argument(
         "--eval_num_codebooks",
         type=int,
         default=None,

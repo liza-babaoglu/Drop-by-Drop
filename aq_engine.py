@@ -89,14 +89,13 @@ class AQEngine(nn.Module):
             assert len(self.alpha) == args.num_codebooks, (self.alpha, args.num_codebooks)
 
         # Block-Hadamard rotation (random signs, then a block Walsh-Hadamard transform of W and of X^T X).
-        # Without rotation no signs are drawn, as in the original AQLM code. --legacy_sign_draw draws (and discards)
-        # them anyway, which reproduces the random number stream of our later no-rotation runs.
+        # Without rotation no signs are drawn, as in the original AQLM code.
         d_in = self.columns
         self.W_raw = self.layer.weight.data.clone().float()
         use_hadamard = getattr(args, "hadamard", True)
         BLOCK = hadamard_block_size(d_in) if use_hadamard else 1
         self.block_size = BLOCK
-        if use_hadamard or getattr(args, "legacy_sign_draw", False):
+        if use_hadamard:
             self.signs = torch.randint(0, 2, (d_in,), device=self.device) * 2 - 1
 
         if BLOCK > 1:
