@@ -44,6 +44,10 @@ def main():
     settings = [(str(k), k) for k in a.bits] + [(m, json.loads(m)) for m in a.mixed]
     need = max(list(a.bits) + [max(json.loads(m).values()) for m in a.mixed])
     model = load_dbyd(a.hf_dir, bits=settings[0][1], max_bits=a.max_bits or need)
+    if model.config.model_type == "qwen3":  # perplexity_eval calls the layers one at a time (see src/qwen3_compat.py)
+        from src.qwen3_compat import patch_qwen3_layers
+
+        patch_qwen3_layers()
     print(f"loaded {a.hf_dir}: dtype {next(model.parameters()).dtype}, codebook levels read = {a.max_bits or need}")
 
     if a.eval_tokens is not None:
